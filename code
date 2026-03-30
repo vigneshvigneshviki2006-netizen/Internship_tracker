@@ -1,0 +1,279 @@
+app.py---
+
+from flask import Flask, render_template, request, redirect, session
+from flask_sqlalchemy import SQLAlchemy
+from werkzeug.utils import secure_filename
+from datetime import datetime, timedelta
+import os
+
+app = Flask(__name__)
+app.secret_key = 'supersecretkey'
+
+UPLOAD_FOLDER = 'static/uploads'
+app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
+app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///internship.db'
+app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+
+db = SQLAlchemy(app)
+
+# -------------------- MODELS --------------------
+
+class Student(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(150))
+    email = db.Column(db.String(150), unique=True)
+    password = db.Column(db.String(150))
+    status = db.Column(db.String(50), default='Not Applied')
+    resume = db.Column(db.String(200))
+    profile = db.Column(db.String(200))
+    last_updated = db.Column(db.DateTime, default=datetime.now)
+
+class Admin(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    email = db.Column(db.String(150), unique=True)
+    password = db.Column(db.String(150))
+
+# -------------------- CONSTANTS --------------------
+
+statuses = ["Not Applied", "Applied", "Accepted", "Declined"]
+motivations = {
+    "Not Applied": "Keep going! The right opportunity is waiting for you.",
+    "Applied": "Well done! Fingers crossed for your internship.",
+    "Accepted": "Great job! Make the most of this opportunity!",
+    "Declined": "Don't worry! Keep applying and stay confident."
+}
+
+# -------------------- ROUTES --------------------
+
+@app.route('/')
+def home():
+    return redirect('/login')
+
+@app.route('/register', methods=['GET', 'POST'])
+def register():
+    if request.method == 'POST':
+        role = request.form['role']
+        email = request.form['email']
+        password = request.form['password']
+        name = request.form['name']
+
+        if role == 'student':
+            if Student.query.filter_by(email=email).first():
+                return "Student already registered."
+            new_student = Student(name=name, email=email, password=password)
+            db.session.add(new_student)
+        else:
+            if Admin.query.filter_by(email=email).first():
+                return "Admin already registered."
+            new_admin = Admin(email=email, password=password)
+            db.session.add(new_admin)
+
+        db.session.commit()
+        return redirect('/login')
+
+    return render_template('register.html')
+
+@app.route('/login', methods=['GET', 'POST'])
+def login():
+    if request.method == 'POST':
+        role = request.form['role']
+        email = request.form['email']
+        password = request.form['password']
+
+        if role == 'student':
+            student = Student.query.filter_by(email=email, password=password).first()
+            if student:
+                session['email'] = email
+                session['role'] = 'student'
+                return redirect('/dashboard')
+        elif role == 'admin':
+            admin = Admin.query.filter_by(email=email, password=password).first()
+            if admin:
+                session['email'] = email
+                session['role'] = 'admin'
+                return redirect('/admin')
+
+    return render_template('login.html')
+
+@app.route('/dashboard', methods=['GET', 'POST'])
+def dashboard():
+    if 'email' not in session or session['role'] != 'student':
+        return redirect('/login')
+
+    student = Student.query.filter_by(email=session['email']).first()
+
+    if request.method == 'POST':
+        student.status = request.form.get('status', 'Not Applied')
+        student.last_updated = datetime.now()
+
+        resume = request.files.get('resume')
+        if resume and resume.filename:
+            filename = secure_filename(resume.filename)
+            resume.save(os.path.join(app.config['UPLOAD_FOLDER'], filename))
+            student.resume = filename
+
+        profile = request.files.get('profile')
+        if profile and profile.filename:
+            filename = secure_filename(profile.filename)
+            profile.save(os.path.join(app.config['UPLOAD_FOLDER'], filename))
+            student.profile = filename
+
+        db.session.commit()
+
+    msg = motivations.get(student.status, "Stay positive and keep trying!")
+    return render_template('dashboard.html', student=student, message=msg)
+
+@app.route('/admin')
+def admin():
+    if 'email' not in session or session['role'] != 'admin':
+        return redirect('/login')
+
+    students = Student.query.all()
+    return render_template('admin.html', students=students)
+
+@app.route('/leaderboard')
+def leaderboard():
+    if 'email' not in session or session['role'] != 'admin':
+        return redirect('/login')
+
+    students = Student.query.all()
+    sorted_students = sorted(students, key=lambda s: statuses.index(s.status))
+    return render_template('leaderboard.html', students=sorted_students)
+
+@app.route('/alerts')
+def alerts():
+    if 'email' not in session or session['role'] != 'admin':
+        return redirect('/login')
+
+    inactive_students = Student.query.filter(Student.last_updated < datetime.now() - timedelta(days=7)).all()
+    return render_template('alerts.html', students=inactive_students)
+
+@app.route('/logout')
+def logout():
+    session.clear()
+    return redirect('/login')
+
+# -------------------- RUN SERVER --------------------
+
+if __name__ == '__main__':
+    if not os.path.exists(UPLOAD_FOLDER):
+        os.makedirs(UPLOAD_FOLDER)
+
+    with app.app_context():
+        db.create_all()  # Create tables if not exist
+
+    app.run(debug=True)
+
+login.html----
+
+<!DOCTYPE html>
+<html>
+<head>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <style>
+    body {
+      background-image: url('{{ url_for("static", filename="login_background.jpg") }}');
+      background-size: cover;
+      background-repeat: no-repeat;
+      background-position: center;
+      height: 100vh;
+      margin: 0;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      font-family: Arial, sans-serif;
+    }
+
+    .form-box {
+      background: rgba(255, 255, 255, 0.9);
+      padding: 30px;
+      border-radius: 12px;
+      box-shadow: 0 0 15px rgba(0,0,0,0.2);
+      width: 300px;
+      text-align: center;
+    }
+
+    .form-box h2 {
+      margin-bottom: 20px;
+    }
+
+    .form-box input,
+    .form-box select {
+      width: 90%;
+      padding: 10px;
+      margin: 10px 0;
+      border-radius: 6px;
+      border: 1px solid #ccc;
+    }
+
+    .form-box button {
+      width: 95%;
+      padding: 10px;
+      background-color: #4CAF50;
+      color: white;
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+
+    .form-box p {
+      margin-top: 15px;
+    }
+
+    .form-box a {
+      color: #007BFF;
+      text-decoration: none;
+    }
+
+    .form-box a:hover {
+      text-decoration: underline;
+    }
+  </style>
+</head>
+<body>
+  <div class="form-box">
+    <h2>Login</h2>
+    <form method="POST">
+      <select name="role">
+        <option value="student">Student</option>
+        <option value="admin">Admin</option>
+      </select>
+      <input type="email" name="email" placeholder="Email" required><br>
+      <input type="password" name="password" placeholder="Password" required><br>
+      <button type="submit">Login</button>
+    </form>
+    <p>New user? <a href="/register">Register</a></p>
+  </div>
+</body>
+</html>
+
+register.html----
+
+<!DOCTYPE html>
+<html>
+<head>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <style>
+    body {
+      background: url("{{ url_for('static', filename='background.jpg') }}") no-repeat center center fixed;
+      background-size: cover;
+    }
+  </style>
+</head>
+<body>
+  <div class="form-box">
+    <h2>Register</h2>
+    <form method="POST">
+      <select name="role">
+        <option value="student">Student</option>
+        <option value="admin">Admin</option>
+      </select>
+      <input type="text" name="name" placeholder="Name" required><br>
+      <input type="email" name="email" placeholder="Email" required><br>
+      <input type="password" name="password" placeholder="Password" required><br>
+      <button type="submit">Register</button>
+    </form>
+    <p>Already have an account? <a href="/login">Login</a></p>
+  </div>
+</body>
+</html>
